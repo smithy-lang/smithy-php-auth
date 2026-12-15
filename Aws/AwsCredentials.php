@@ -9,6 +9,8 @@ declare(strict_types=1);
 
 namespace Smithy\Auth\Aws;
 
+use Smithy\Core\Shape\SensitiveDataRedactor;
+
 /**
  * Store resolved AWS credentials.
  *
@@ -20,11 +22,66 @@ final class AwsCredentials implements AwsCredentialsIdentityInterface
 {
     public function __construct(
         public readonly string $accessKeyId,
+        #[\SensitiveParameter]
         public readonly string $secretAccessKey,
+        #[\SensitiveParameter]
         public readonly ?string $sessionToken = null,
         public readonly ?float $expiration = null,
         public readonly ?string $accountId = null
     ) {}
+
+    /**
+     * Return a representation with the secret key and session token masked
+     * for PHP debugging functions.
+     *
+     * @return array{
+     *     accessKeyId: string,
+     *     secretAccessKey: string,
+     *     sessionToken: ?string,
+     *     expiration: ?float,
+     *     accountId: ?string
+     * }
+     */
+    public function __debugInfo(): array
+    {
+        return [
+            'accessKeyId' => $this->accessKeyId,
+            'secretAccessKey' => SensitiveDataRedactor::REDACTED,
+            'sessionToken' => $this->sessionToken === null
+                ? null
+                : SensitiveDataRedactor::REDACTED,
+            'expiration' => $this->expiration,
+            'accountId' => $this->accountId
+        ];
+    }
+
+    /**
+     * Return the masked representation for PHP serialization.
+     *
+     * @return array{
+     *     accessKeyId: string,
+     *     secretAccessKey: string,
+     *     sessionToken: ?string,
+     *     expiration: ?float,
+     *     accountId: ?string
+     * }
+     */
+    public function __serialize(): array
+    {
+        return $this->__debugInfo();
+    }
+
+    /**
+     * Reject restoration from a masked serialized representation.
+     *
+     * @param array<string, mixed> $_data
+     */
+    public function __unserialize(array $_data): void
+    {
+        throw new \LogicException(
+            'AWS credentials cannot be restored from PHP serialization.'
+        );
+    }
 
     /**
      * Return the access key ID.

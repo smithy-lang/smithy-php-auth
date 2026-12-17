@@ -10,7 +10,7 @@ declare(strict_types=1);
 namespace Smithy\Auth;
 
 /**
- * Long-lived chain of ordered identity resolvers.
+ * Long-lived chain of ordered identity resolvers for one identity type.
  *
  * Implementations assemble provider registrations once, then reuse the same
  * chain across requests. The chain itself remains an
@@ -22,8 +22,25 @@ namespace Smithy\Auth;
  */
 interface IdentityChainInterface extends IdentityResolverInterface
 {
-    /** @inheritDoc */
+    /**
+     * Return the identity type this chain resolves.
+     *
+     * @return class-string<IdentityInterface>
+     */
+    public function identityType(): string;
+
+    /**
+     * Pass the rejected identity unchanged to every child resolver that
+     * accepts its type.
+     *
+     * @return void
+     */
     public function invalidate(IdentityInterface $rejectedIdentity): void;
+
+    /**
+     * Return true when any child resolver supports invalidation.
+     */
+    public function isInvalidationSupported(): bool;
 
     /**
      * Metadata for the most recent successful resolution, or null when the

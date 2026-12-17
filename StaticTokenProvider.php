@@ -45,4 +45,10 @@ final readonly class StaticTokenProvider implements IdentityResolverInterface
 
     /** @inheritDoc */
     public function invalidate(IdentityInterface $rejectedIdentity): void {}
+
+    /** @inheritDoc */
+    public function isInvalidationSupported(): bool
+    {
+        return false;
+    }
 }

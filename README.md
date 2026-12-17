@@ -41,6 +41,7 @@ echo $result->signedRequest->request->getHeaderLine('Authorization');
 | `IdentityResolverInterface`, `IdentityResolvers` | Look up an identity by its class |
 | `CachingIdentityResolver` | Caches identities and refreshes them before they expire |
 | `IdentityChain`, `StaticTokenProvider` | Chain resolvers or serve a fixed token |
+| `ChainIdentityProviderInterface`, `SourceIdentityProviderInterface`, `ChainSetup` | Providers that assemble a chain and name each other as sources |
 | `AuthSchemeInterface`, `HttpBearerAuthScheme`, `NoAuthScheme` | Pair an identity resolver with a signer |
 | `SignerInterface`, `HttpBearerAuthSigner`, `NullSigner` | Add auth to a request |
 | `Aws\SigV4AuthScheme`, `Aws\SigV4Signer`, `Aws\SignatureV4` | AWS Signature Version 4 |

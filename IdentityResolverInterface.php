@@ -41,4 +41,15 @@ interface IdentityResolverInterface
      * @return void
      */
     public function invalidate(IdentityInterface $rejectedIdentity): void;
+
+    /**
+     * Return true when {@see invalidate()} can make a later resolution
+     * return a different identity.
+     *
+     * The answer describes the resolver, not its current identity. Resolvers
+     * over a fixed value, such as configured or snapshotted credentials,
+     * return false. Resolvers that fetch a new identity after invalidation
+     * return true.
+     */
+    public function isInvalidationSupported(): bool;
 }

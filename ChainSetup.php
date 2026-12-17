@@ -12,11 +12,11 @@ namespace Smithy\Auth;
 /**
  * Mutable assembly context used while constructing an {@see IdentityChain}.
  *
- * Providers share this object sequentially during assembly. They may attach
- * arbitrary state into the property bag and register resolvers tagged with the
+ * Providers share this object sequentially during assembly. They read the
+ * environment through {@see self::getenv()}, attach arbitrary state into the
+ * property bag, request named source resolvers through
+ * {@see self::sourceResolver()}, and register resolvers tagged with the
  * current provider's metadata.
- *
- * @template TIdentity of IdentityInterface
  */
 final class ChainSetup
 {
@@ -25,7 +25,7 @@ final class ChainSetup
 
     /**
      * @var list<array{
-     *     resolver: IdentityResolverInterface<TIdentity>,
+     *     resolver: IdentityResolverInterface<IdentityInterface>,
      *     metadata: ResolvedIdentityMetadata,
      *     terminal: bool
      * }>
@@ -39,12 +39,69 @@ final class ChainSetup
 
     private bool $terminal = false;
 
+    /** @var \Closure(string): (string|false|null) */
+    private readonly \Closure $getenv;
+
+    /** @var array<string, SourceIdentityProviderInterface> */
+    private readonly array $sourceProviders;
+
     /**
      * @param array<string, mixed> $properties
+     * @param null|callable(string): (string|false|null) $getenv Environment
+     *     lookup. Null reads `$_ENV`, then `getenv()`.
+     * @param list<SourceIdentityProviderInterface> $sourceProviders
+     *     Providers available by canonical name to
+     *     {@see self::sourceResolver()}.
      */
-    public function __construct(array $properties = [])
-    {
+    public function __construct(
+        array $properties = [],
+        ?callable $getenv = null,
+        array $sourceProviders = []
+    ) {
         $this->properties = $properties;
+        $this->getenv = $getenv === null
+            ? static fn(string $name): string|false
+                => $_ENV[$name] ?? \getenv($name)
+            : \Closure::fromCallable($getenv);
+        $registered = [];
+        foreach ($sourceProviders as $provider) {
+            $registered[\strtolower($provider->name())] = $provider;
+        }
+        $this->sourceProviders = $registered;
+    }
+
+    /**
+     * Return an environment variable, or null when it is unset or empty.
+     */
+    public function getenv(string $name): ?string
+    {
+        $value = ($this->getenv)($name);
+        if (!\is_string($value) || $value === '') {
+            return null;
+        }
+
+        return $value;
+    }
+
+    /**
+     * Create a resolver from the source provider with this canonical name.
+     *
+     * Names match case-insensitively. The provider does not need to have
+     * registered a top-level resolver.
+     *
+     * @param class-string<IdentityInterface> $identityType
+     * @return IdentityResolverInterface<IdentityInterface>|null Null when no source
+     *     provider has this name, or when it does not resolve the
+     *     identity type.
+     */
+    public function sourceResolver(
+        string $providerName,
+        string $identityType
+    ): ?IdentityResolverInterface
+    {
+        $provider = $this->sourceProviders[\strtolower($providerName)] ?? null;
+
+        return $provider?->createResolver($identityType, $this);
     }
 
     /**
@@ -88,7 +145,7 @@ final class ChainSetup
     /**
      * Set the provider whose resolver registrations are being collected.
      *
-     * @param ChainIdentityProviderInterface<TIdentity> $provider
+     * @param ChainIdentityProviderInterface $provider
      * @return void
      */
     public function setCurrentProvider(
@@ -104,7 +161,7 @@ final class ChainSetup
     /**
      * Add a resolver to the identity chain.
      *
-     * @param IdentityResolverInterface<TIdentity> $resolver
+     * @param IdentityResolverInterface<IdentityInterface> $resolver
      * @param null|list<string> $featureIds
      *
      * @return void
@@ -130,7 +187,7 @@ final class ChainSetup
     /**
      * Add a terminal resolver to the identity chain.
      *
-     * @param IdentityResolverInterface<TIdentity> $resolver
+     * @param IdentityResolverInterface<IdentityInterface> $resolver
      * @param null|list<string> $featureIds
      *
      * @return void
@@ -182,7 +239,7 @@ final class ChainSetup
      * Return resolver registrations in insertion order.
      *
      * @return list<array{
-     *     resolver: IdentityResolverInterface<TIdentity>,
+     *     resolver: IdentityResolverInterface<IdentityInterface>,
      *     metadata: ResolvedIdentityMetadata,
      *     terminal: bool
      * }>

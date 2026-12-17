@@ -12,21 +12,21 @@ namespace Smithy\Auth;
 /**
  * Generic assembly engine for ordered identity providers.
  *
- * Concrete runtimes supply the canonical slot order plus discovered provider
- * implementations. The chain validates provider declarations, assembles their
- * resolver registrations once, caches the most recent successful identity
- * while it remains fresh, and then behaves as a normal identity resolver.
+ * A chain resolves one identity type. Concrete runtimes supply the canonical
+ * slot order plus discovered provider implementations. The chain validates
+ * provider declarations, registers every {@see SourceIdentityProviderInterface}
+ * by name, assembles the provider resolver registrations once, and then
+ * behaves as a normal identity resolver. Each request runs the registered
+ * resolvers in order; caching belongs to the resolvers.
  *
  * @template TIdentity of IdentityInterface
  * @implements IdentityChainInterface<TIdentity>
  */
 final class IdentityChain implements IdentityChainInterface
 {
-    private const REFRESH_WINDOW_SECONDS = 300;
-
     /**
      * @var list<array{
-     *     resolver: IdentityResolverInterface<TIdentity>,
+     *     resolver: IdentityResolverInterface<IdentityInterface>,
      *     metadata: ResolvedIdentityMetadata,
      *     terminal: bool
      * }>
@@ -36,46 +36,45 @@ final class IdentityChain implements IdentityChainInterface
     /** @var list<string> */
     private readonly array $detectedSlots;
 
-    /** @var IdentityResult<TIdentity>|null */
-    private ?IdentityResult $cachedResult = null;
-
-    /** @var array<string, mixed>|null */
-    private ?array $cachedIdentityProperties = null;
-
     private ?ResolvedIdentityMetadata $lastResolvedMetadata = null;
 
-    private bool $refreshRequired = false;
-
-    /** @var \Closure(TIdentity, IdentityInterface): bool */
-    private readonly \Closure $identityMatcher;
+    /** @var list<string> */
+    private array $lastProvidersTried = [];
 
     /**
-     * @param list<ChainIdentityProviderInterface<TIdentity>> $providers
+     * @param class-string<TIdentity> $identityType Identity type
+     *     this chain resolves. Providers receive it in
+     *     {@see ChainIdentityProviderInterface::setup()}.
+     * @param list<ChainIdentityProviderInterface> $providers
      * @param list<string> $slotOrder
      * @param array<string, mixed> $properties
-     * @param null|callable(TIdentity, IdentityInterface): bool $identityMatcher
-     *     Compare the cached identity to a rejected identity.
+     * @param null|callable(string): (string|false|null) $getenv Environment
+     *     lookup used by providers during assembly. Null reads the process
+     *     environment.
+     * @throws \InvalidArgumentException When provider names or standard
+     *     slot claims collide, or a provider rejects its configuration.
      */
     public function __construct(
+        private readonly string $identityType,
         array $providers,
         array $slotOrder,
         array $properties = [],
-        ?callable $identityMatcher = null
-    )
-    {
-        $this->identityMatcher = $identityMatcher === null
-            ? static fn(
-                IdentityInterface $cached,
-                IdentityInterface $rejected
-            ): bool => $cached === $rejected
-            : \Closure::fromCallable($identityMatcher);
+        ?callable $getenv = null
+    ) {
         $sortedProviders = self::sortProviders($providers, $slotOrder);
-        /** @var ChainSetup<TIdentity> $setup */
-        $setup = new ChainSetup($properties);
+        $setup = new ChainSetup(
+            $properties,
+            $getenv,
+            \array_values(\array_filter(
+                $providers,
+                static fn(ChainIdentityProviderInterface $provider): bool
+                    => $provider instanceof SourceIdentityProviderInterface
+            ))
+        );
 
         foreach ($sortedProviders as $provider) {
             $setup->setCurrentProvider($provider);
-            $provider->setup($setup);
+            $provider->setup($identityType, $setup);
             if ($setup->isTerminal()) {
                 break;
             }
@@ -86,18 +85,15 @@ final class IdentityChain implements IdentityChainInterface
     }
 
     /** @inheritDoc */
+    public function identityType(): string
+    {
+        return $this->identityType;
+    }
+
+    /** @inheritDoc */
     public function resolveIdentity(array $properties = []): IdentityResult
     {
-        $cached = $this->cachedResult;
-        if ($cached !== null
-            && $cached->identity !== null
-            && $this->cachedIdentityProperties === $properties
-            && !$this->refreshRequired
-            && !$this->requiresRefresh($cached->identity)
-        ) {
-            return $cached;
-        }
-
+        $this->lastProvidersTried = [];
         if ($this->registrations === []) {
             return IdentityResult::notFound(
                 self::class,
@@ -108,11 +104,19 @@ final class IdentityChain implements IdentityChainInterface
         $failures = [];
 
         foreach ($this->registrations as $registration) {
+            $this->lastProvidersTried[] = $registration['metadata']->providerName;
             $result = $registration['resolver']->resolveIdentity($properties);
             $identity = $result->identity;
             if ($identity === null) {
                 if ($registration['terminal']) {
-                    return $result;
+                    $resolver = $result->resolver;
+
+                    return IdentityResult::notFound(
+                        $resolver !== null && \class_exists($resolver)
+                            ? $resolver
+                            : $registration['resolver']::class,
+                        (string) $result->error
+                    );
                 }
 
                 $failures[] = $registration['metadata']->providerName
@@ -122,12 +126,21 @@ final class IdentityChain implements IdentityChainInterface
                 continue;
             }
 
-            $this->cachedResult = $result;
-            $this->cachedIdentityProperties = $properties;
-            $this->lastResolvedMetadata = $registration['metadata'];
-            $this->refreshRequired = false;
+            if (!\is_a($identity, $this->identityType)) {
+                throw new \UnexpectedValueException(
+                    'Provider '
+                        . $registration['metadata']->providerName
+                        . ' resolved '
+                        . $identity::class
+                        . ', not '
+                        . $this->identityType
+                        . '.'
+                );
+            }
 
-            return $result;
+            $this->lastResolvedMetadata = $registration['metadata'];
+
+            return IdentityResult::success($identity);
         }
 
         return IdentityResult::notFound(
@@ -138,14 +151,14 @@ final class IdentityChain implements IdentityChainInterface
         );
     }
 
-    /** @inheritDoc */
+    /**
+     * Pass the rejected identity unchanged to every resolver when it is an
+     * instance of this chain's identity type.
+     */
     public function invalidate(IdentityInterface $rejectedIdentity): void
     {
-        $cachedIdentity = $this->cachedResult?->identity;
-        if ($cachedIdentity !== null
-            && ($this->identityMatcher)($cachedIdentity, $rejectedIdentity)
-        ) {
-            $this->refreshRequired = true;
+        if (!$rejectedIdentity instanceof $this->identityType) {
+            return;
         }
 
         foreach ($this->registrations as $registration) {
@@ -153,10 +166,51 @@ final class IdentityChain implements IdentityChainInterface
         }
     }
 
+    /**
+     * Return true when any registered resolver supports invalidation.
+     */
+    public function isInvalidationSupported(): bool
+    {
+        foreach ($this->registrations as $registration) {
+            if ($registration['resolver']->isInvalidationSupported()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /** @inheritDoc */
     public function getLastResolvedMetadata(): ?ResolvedIdentityMetadata
     {
         return $this->lastResolvedMetadata;
+    }
+
+    /**
+     * Return the names of the providers the most recent resolution called,
+     * in order. A resolution that ends at a thrown error lists the throwing
+     * provider last.
+     *
+     * @return list<string>
+     */
+    public function getLastProvidersTried(): array
+    {
+        return $this->lastProvidersTried;
+    }
+
+    /**
+     * Return the names of the providers whose resolvers were registered, in
+     * resolution order.
+     *
+     * @return list<string>
+     */
+    public function getAssembledProviders(): array
+    {
+        return \array_map(
+            static fn(array $registration): string
+                => $registration['metadata']->providerName,
+            $this->registrations
+        );
     }
 
     /**
@@ -170,10 +224,9 @@ final class IdentityChain implements IdentityChainInterface
     }
 
     /**
-     * @template TProviderIdentity of IdentityInterface
-     * @param list<ChainIdentityProviderInterface<TProviderIdentity>> $providers
+     * @param list<ChainIdentityProviderInterface> $providers
      * @param list<string> $slotOrder
-     * @return list<ChainIdentityProviderInterface<TProviderIdentity>>
+     * @return list<ChainIdentityProviderInterface>
      */
     private static function sortProviders(
         array $providers,
@@ -205,12 +258,13 @@ final class IdentityChain implements IdentityChainInterface
                 );
             }
 
-            if (isset($seenNames[$name])) {
+            $key = \strtolower($name);
+            if (isset($seenNames[$key])) {
                 throw new \InvalidArgumentException(
                     'Duplicate provider name registered: ' . $name . '.'
                 );
             }
-            $seenNames[$name] = true;
+            $seenNames[$key] = true;
 
             $ordering = $provider->ordering();
             if (!isset($slotSet[$ordering->slot])) {
@@ -262,15 +316,5 @@ final class IdentityChain implements IdentityChainInterface
         }
 
         return $sorted;
-    }
-
-    private function requiresRefresh(IdentityInterface $identity): bool
-    {
-        $expiry = $identity->getExpirationTime();
-        if ($expiry === null) {
-            return false;
-        }
-
-        return $expiry - \microtime(true) <= self::REFRESH_WINDOW_SECONDS;
     }
 }

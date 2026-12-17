@@ -181,6 +181,15 @@ final class CachingIdentityResolver implements IdentityResolverInterface
     }
 
     /**
+     * Return the wrapped resolver's answer: refetching a fixed value returns
+     * the same identity.
+     */
+    public function isInvalidationSupported(): bool
+    {
+        return $this->inner->isInvalidationSupported();
+    }
+
+    /**
      * Fetch with no usable cached identity. Failures raise to the caller.
      *
      * @param array<string, mixed> $properties

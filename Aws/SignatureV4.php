@@ -371,7 +371,7 @@ final class SignatureV4
             return '';
         }
 
-        ksort($query);
+        ksort($query, SORT_STRING);
 
         $canonical = [];
         foreach ($query as $key => $value) {
@@ -380,7 +380,7 @@ final class SignatureV4
             }
             $canonicalKey = rawurlencode((string) $key);
             if (is_array($value)) {
-                sort($value);
+                sort($value, SORT_STRING);
                 foreach ($value as $v) {
                     $canonical[] = $canonicalKey . '=' . rawurlencode((string) $v);
                 }
@@ -470,15 +470,25 @@ final class SignatureV4
     }
 
     /**
-     * @return array<array-key, mixed> Numeric names such as `1` become int keys.
+     * Split a query string into decoded names with every value kept, in
+     * order. Names are not rewritten, unlike with `parse_str()`, which
+     * replaces `.` and spaces, nests `[]` keys and keeps only the last
+     * value of a repeated name.
+     *
+     * @return array<array-key, list<string>> Numeric names such as `1` become int keys.
      */
     private function parseQueryString(string $query): array
     {
-        if ($query === '') {
-            return [];
-        }
         $result = [];
-        parse_str($query, $result);
+        foreach (explode('&', $query) as $pair) {
+            if ($pair === '') {
+                continue;
+            }
+
+            $parts = explode('=', $pair, 2);
+            $result[urldecode($parts[0])][] = urldecode($parts[1] ?? '');
+        }
+
         return $result;
     }
 

@@ -412,7 +412,7 @@ final class SignatureV4
             $headers[$name] = $name . ':' . $value;
         }
 
-        ksort($headers);
+        ksort($headers, SORT_STRING);
 
         $canonicalHeaders = implode("\n", $headers) . "\n";
         $signedHeaders = implode(';', array_keys($headers));
@@ -431,7 +431,7 @@ final class SignatureV4
                 $headers[] = $name;
             }
         }
-        sort($headers);
+        sort($headers, SORT_STRING);
         return implode(';', $headers);
     }
 

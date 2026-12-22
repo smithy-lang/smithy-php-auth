@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-RC.12 - 2026-12-22
+
+### Bug fixes
+
+- Sort SigV4 canonical and signed header names by bytes so header order no longer changes the signature for numeric-looking names such as .1 and .10.
+
 ## 0.1.0-RC.11 - 2026-12-21
 
 ### Bug fixes
